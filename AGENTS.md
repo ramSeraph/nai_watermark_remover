@@ -6,17 +6,15 @@ This Python 3.11+ package removes NAI watermarks using template fitting and inve
 
 `tests/` covers numerical behavior, APIs, CLI, profiles, file formats, and host transport. `research/` holds historical calibration experiments. `output/` and `dist/` contain local results and build artifacts; keep them out of commits.
 
-## Build, Test, and Development Commands
+## Development Commands
 
-Run commands from the repository root:
+Distribute the project through GitHub only. Run these commands from the repository root:
 
 - `uv sync --group dev`: install runtime and development dependencies.
 - `uv run nai-watermark-remover clean input.jpg output.png`: process an image locally; PDF inputs are also supported.
 - `uv run pytest`: run the test suite.
 - `uv run ruff check src tests`: check lint rules and import ordering.
 - `uv run ruff format --check src tests`: verify formatting; omit `--check` to apply it.
-- `uv build`: build wheel and source distributions.
-- `uv run twine check dist/*`: validate distribution metadata.
 
 ## Coding Style & Naming Conventions
 
