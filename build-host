@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""Run build commands and transfer files using an ignored local connection config.
+
+Copied from american_world_topo_maps/jog/build-host; adapted for nai-watermark-remover.
+
+Examples (run from nai_watermark_remover/):
+  ./build-host sync
+  ./build-host run uv sync --group dev
+  ./build-host run uv run nai-watermark-remover --help
+  ./build-host shell
+  ./build-host tunnel --local-port 8767 --remote-port 8767 --detach
+  ./build-host push /path/to/scan.pdf --to inputs/
+  ./build-host pull output/scan.cleaned.pdf --to output/
+
+Configuration: .local/build-host.json, or --config PATH. Fields are host,
+key, root, and optionally code (default "code") and venv (default ".venv").
+Transfers use paths relative to root. sync copies source and documentation from
+this directory, including the bundled watermark template and excluding private config and generated outputs. No deletion is
+requested. sync creates the remote code directory if needed. run executes an
+argument list in the code directory with the build
+venv on PATH; use an explicit bash -lc command when shell syntax is needed.
+"""
+
+import argparse
+import json
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path, PurePosixPath
+
+HERE = Path(__file__).resolve().parent
+
+
+def remote_path(config, relative):
+    path = PurePosixPath(relative)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError("Transfer paths must stay within the configured build root")
+    return str(PurePosixPath(config["root"]) / path) + ("/" if relative.endswith("/") else "")
+
+
+def read_config(path):
+    config = json.loads(Path(path).expanduser().read_text())
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.@-]*", config["host"]):
+        raise ValueError("Use an SSH host alias or user@hostname")
+    config["key"] = str(Path(config["key"]).expanduser().resolve())
+    if not Path(config["key"]).is_file():
+        raise ValueError("Configured SSH key does not exist")
+    if not PurePosixPath(config["root"]).is_absolute():
+        raise ValueError("Configured build root must be absolute")
+    for name, default in [("code", "code"), ("venv", ".venv")]:
+        config.setdefault(name, default)
+        remote_path(config, config[name])
+    return config
+
+
+def ssh_options(config):
+    return [
+        "ssh",
+        "-i",
+        config["key"],
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=15",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=3",
+    ]
+
+
+def run_command(config, arguments, interactive=False):
+    if arguments and arguments[0] == "--":
+        arguments = arguments[1:]
+    if not arguments:
+        raise ValueError("Supply a command after run")
+    cwd = remote_path(config, config["code"])
+    bindir = remote_path(config, config["venv"] + "/bin")
+    command = (
+        f'cd {shlex.quote(cwd)} && export PATH={shlex.quote(bindir)}:"$PATH"'
+        f" && exec {shlex.join(arguments)}"
+    )
+    return [*ssh_options(config), "-tt" if interactive else "-T", config["host"], command]
+
+
+def transfer_command(config, operation, paths, destination):
+    command = ["rsync", "-az", "--itemize-changes", "-e", shlex.join(ssh_options(config))]
+    if operation in ("sync", "push"):
+        command += [
+            "--exclude=.local/",
+            "--exclude=__pycache__/",
+            "--exclude=.git/",
+            "--exclude=*.pyc",
+        ]
+        if operation == "sync":
+            command += [
+                "--prune-empty-dirs",
+                "--exclude=/data/",
+                "--exclude=/inputs/",
+                "--exclude=/output/",
+                "--exclude=/cleaned/",
+                "--exclude=/dist/",
+                "--exclude=/build/",
+                "--exclude=/research/",
+                "--exclude=/scratch/",
+                "--exclude=/export/",
+                "--exclude=graphify-out/",
+                "--exclude=node_modules/",
+                "--exclude=.*/",
+                "--include=/src/nai_watermark_remover/data/template.png",
+                "--include=*/",
+                *[
+                    "--include=" + glob
+                    for glob in (
+                        "build-host",
+                        ".python-version",
+                        "LICENSE",
+                        "*.toml",
+                        "*.py",
+                        "*.md",
+                        "*.json",
+                        "*.geojson",
+                        "*.geojsonl",
+                        "*.csv",
+                        "*.txt",
+                        "*.lock",
+                        "*.sh",
+                        "*.yaml",
+                        "*.yml",
+                        "*.patch",
+                        "*.c",
+                        "*.cpp",
+                        "*.h",
+                    )
+                ],
+                "--exclude=*",
+            ]
+            paths = [str(HERE) + "/"]
+            destination = config["code"] + "/"
+            command += [
+                "--rsync-path="
+                + f"mkdir -p -- {shlex.quote(remote_path(config, destination))} && exec rsync"
+            ]
+        else:
+            for source in paths:
+                if Path(source).resolve().is_relative_to(HERE / ".local"):
+                    raise ValueError("Private connection configuration cannot be pushed")
+        target = config["host"] + ":" + shlex.quote(remote_path(config, destination))
+        return [*command, "--", *paths, target]
+    sources = [config["host"] + ":" + shlex.quote(remote_path(config, path)) for path in paths]
+    return [*command, "--", *sources, destination]
+
+
+def tunnel_command(config, local_port, remote_port, detach=False):
+    if not all(1 <= port <= 65535 for port in (local_port, remote_port)):
+        raise ValueError("Ports must be between 1 and 65535")
+    return [
+        *ssh_options(config),
+        "-N",
+        *(["-f"] if detach else []),
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-L",
+        f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}",
+        config["host"],
+    ]
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("--config", type=Path, default=HERE / ".local/build-host.json")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Print the quoted command without running it"
+    )
+    subs = parser.add_subparsers(dest="operation", required=True)
+    subs.add_parser(
+        "run", help="Run an argument list in the configured code directory"
+    ).add_argument("command", nargs=argparse.REMAINDER)
+    subs.add_parser("shell", help="Open an interactive shell in the code directory")
+    subs.add_parser("sync", help="Sync source/docs, excluding private config and raster data")
+    tunnel = subs.add_parser("tunnel", help="Forward a loopback-only HTTP port over SSH")
+    tunnel.add_argument("--local-port", type=int, required=True)
+    tunnel.add_argument("--remote-port", type=int, required=True)
+    tunnel.add_argument("--detach", action="store_true")
+    for operation in ("push", "pull"):
+        sub = subs.add_parser(operation)
+        sub.add_argument("paths", nargs="+")
+        sub.add_argument(
+            "--to",
+            required=True,
+            help="Destination directory; push paths are relative to build root",
+        )
+    args = parser.parse_args()
+    try:
+        config = read_config(args.config)
+        if args.operation in ("run", "shell"):
+            command = run_command(
+                config,
+                args.command if args.operation == "run" else ["bash", "--noprofile", "--norc"],
+                interactive=args.operation == "shell",
+            )
+        elif args.operation == "tunnel":
+            command = tunnel_command(config, args.local_port, args.remote_port, args.detach)
+        else:
+            command = transfer_command(
+                config, args.operation, getattr(args, "paths", []), getattr(args, "to", "")
+            )
+        if args.dry_run:
+            print(shlex.join(command))
+            return 0
+        return subprocess.run(command).returncode
+    except (KeyError, OSError, ValueError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

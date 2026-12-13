@@ -1,0 +1,57 @@
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "nai-watermark-remover"
+dynamic = ["version"]
+description = "Template-based removal of translucent National Archives of India watermarks from scanned maps"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Unlicense"
+license-files = ["LICENSE"]
+authors = [{ name = "ramSeraph" }]
+keywords = ["watermark", "archives", "maps", "image-processing", "abhilekh"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Multimedia :: Graphics :: Graphics Conversion",
+]
+dependencies = [
+  "numpy>=2,<3",
+  "pillow>=11,<14",
+  "scipy>=1.14,<2",
+  "opencv-python-headless>=4.10,<6",
+  "pymupdf>=1.24,<2",
+]
+
+[project.scripts]
+nai-watermark-remover = "nai_watermark_remover.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8,<10", "ruff>=0.11,<1", "build>=1.2,<2", "twine>=6,<7"]
+
+[tool.hatch.version]
+path = "src/nai_watermark_remover/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/nai_watermark_remover"]
+core-metadata-version = "2.4"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/build-host", "/pyproject.toml", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+core-metadata-version = "2.4"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
